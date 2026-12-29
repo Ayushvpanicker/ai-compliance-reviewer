@@ -1,6 +1,5 @@
 import Link from "next/link";
-import { ArrowRight, ShieldCheck } from "lucide-react";
-import { UploadReviewModal } from "@/components/UploadReviewModal";
+import { ArrowRight, ShieldCheck, Upload } from "lucide-react";
 import { getMockQueueStats, MOCK_REVIEWS_QUEUE } from "@/lib/mock-data";
 import type { ReviewDecision, ReviewStatus } from "@/lib/schemas";
 
@@ -121,7 +120,13 @@ export default function Home() {
             </p>
           </div>
           <div className="shrink-0">
-            <UploadReviewModal />
+            <Link
+              href="/upload"
+              className="inline-flex items-center justify-center gap-2 rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white shadow-[0_1px_2px_rgba(15,23,42,0.12)] transition-colors hover:bg-slate-800 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-900 focus-visible:ring-offset-2 motion-reduce:transition-none"
+            >
+              <Upload className="h-4 w-4" aria-hidden="true" />
+              Upload document
+            </Link>
           </div>
         </section>
 
