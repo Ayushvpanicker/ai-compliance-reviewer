@@ -119,6 +119,43 @@ export const QueueStatsSchema = z.object({
   frameworkBreakdown: z.record(z.string(), z.number().int().nonnegative()),
 });
 
+export const AiReviewDecisionSchema = z.enum([
+  "PASS",
+  "NEEDS_CHECKER",
+  "REJECT",
+]);
+
+export const AiReviewStatusSchema = z.enum([
+  "AI_EVALUATED",
+  "APPROVED",
+  "FLAGGED",
+]);
+
+export const AiFindingSchema = z.object({
+  ruleCode: z.string().min(1),
+  severity: FindingSeveritySchema,
+  title: z.string().min(1),
+  description: z.string().min(1),
+  recommendation: z.string().min(1),
+  excerpt: z.string().min(1),
+  citationChunkId: z.string().min(1),
+  confidence: z.number().min(0).max(1),
+});
+
+export const AiReviewVerdictSchema = z.object({
+  decision: AiReviewDecisionSchema,
+  summary: z.string().min(1),
+  findings: z.array(AiFindingSchema),
+});
+
+export const VerifiedAiFindingSchema = AiFindingSchema.omit({
+  citationChunkId: true,
+}).extend({
+  citationChunkId: z.string().min(1).nullable(),
+  citationVerified: z.boolean(),
+  originalCitationChunkId: z.string().min(1).optional(),
+});
+
 export type FindingSeverity = z.infer<typeof FindingSeveritySchema>;
 export type FindingStatus = z.infer<typeof FindingStatusSchema>;
 export type ReviewDecision = z.infer<typeof ReviewDecisionSchema>;
@@ -129,3 +166,8 @@ export type ReviewVerdict = z.infer<typeof ReviewVerdictSchema>;
 export type ReviewQueueItem = z.infer<typeof ReviewQueueItemSchema>;
 export type ReviewRecord = z.infer<typeof ReviewRecordSchema>;
 export type QueueStats = z.infer<typeof QueueStatsSchema>;
+export type AiReviewDecision = z.infer<typeof AiReviewDecisionSchema>;
+export type AiReviewStatus = z.infer<typeof AiReviewStatusSchema>;
+export type AiFinding = z.infer<typeof AiFindingSchema>;
+export type AiReviewVerdict = z.infer<typeof AiReviewVerdictSchema>;
+export type VerifiedAiFinding = z.infer<typeof VerifiedAiFindingSchema>;

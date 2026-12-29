@@ -7,7 +7,7 @@ import { SUPPORTED_FRAMEWORKS } from "@/lib/schemas";
 const REQUIRED_ENV_KEYS = [
   "NEXT_PUBLIC_SUPABASE_URL",
   "SUPABASE_SERVICE_ROLE_KEY",
-  "AI_GATEWAY_API_KEY",
+  "GOOGLE_GENERATIVE_AI_API_KEY",
 ] as const;
 
 export function UploadReviewModal() {

@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
+import { google } from "@ai-sdk/google";
 import { NextResponse } from "next/server";
-import { embedMany, gateway } from "ai";
+import { embedMany } from "ai";
 import { z } from "zod";
 import {
   chunkDocumentText,
@@ -8,10 +9,14 @@ import {
   DEFAULT_CHUNK_SIZE,
 } from "@/lib/chunking";
 import { getSupabaseAdmin, hasSupabaseConfig } from "@/lib/db";
-import { EMBEDDING_DIMENSIONS, formatVectorLiteral } from "@/lib/retrieval";
+import {
+  EMBEDDING_DIMENSIONS,
+  formatVectorLiteral,
+  getGeminiEmbeddingModelId,
+  hasGoogleAiConfig,
+} from "@/lib/retrieval";
 
 const MAX_PAYLOAD_BYTES = 200 * 1024;
-const DEFAULT_EMBEDDING_MODEL = "openai/text-embedding-3-small";
 
 const IngestRequestSchema = z.object({
   title: z
@@ -73,14 +78,6 @@ async function readBodyWithinLimit(
   }
 
   return new TextDecoder("utf-8", { fatal: true }).decode(combined);
-}
-
-function hasGatewayAuth(request: Request): boolean {
-  const apiKey = process.env.AI_GATEWAY_API_KEY?.trim();
-  const envOidc = process.env.VERCEL_OIDC_TOKEN?.trim();
-  const headerOidc = request.headers.get("x-vercel-oidc-token")?.trim();
-
-  return Boolean(apiKey || envOidc || headerOidc);
 }
 
 export async function POST(request: Request): Promise<NextResponse> {
@@ -171,25 +168,28 @@ export async function POST(request: Request): Promise<NextResponse> {
     );
   }
 
-  if (!hasGatewayAuth(request)) {
+  if (!hasGoogleAiConfig()) {
     return NextResponse.json(
       {
         error:
-          "AI Gateway configuration is missing. Set AI_GATEWAY_API_KEY to generate document embeddings.",
+          "Google AI configuration is missing. Set GOOGLE_GENERATIVE_AI_API_KEY to generate document embeddings.",
       },
       { status: 503 }
     );
   }
 
-  const modelId =
-    process.env.EMBEDDING_MODEL?.trim() || DEFAULT_EMBEDDING_MODEL;
+  const modelId = getGeminiEmbeddingModelId();
 
   let serializedEmbeddings: string[];
   try {
     const result = await embedMany({
-      model: gateway.embeddingModel(modelId),
+      model: google.embedding(modelId),
       values: chunks.map((chunk) => chunk.content),
-      dimensions: EMBEDDING_DIMENSIONS,
+      providerOptions: {
+        google: {
+          outputDimensionality: EMBEDDING_DIMENSIONS,
+        },
+      },
     });
 
     if (result.embeddings.length !== chunks.length) {

@@ -1,6 +1,6 @@
 # AI Compliance Reviewer
 
-Next.js App Router application for ingesting policy documents, indexing vector embeddings in PostgreSQL (`pgvector`), and reviewing compliance findings with verbatim chunk citations.
+Next.js App Router application for ingesting policy documents, indexing vector embeddings in PostgreSQL (`pgvector`), and reviewing compliance findings with verbatim chunk citations using Google Gemini via `@ai-sdk/google`.
 
 For data-flow diagrams, entity relationships, and framework-specific design notes, see [docs/architecture.md](docs/architecture.md).
 
@@ -9,12 +9,15 @@ For data-flow diagrams, entity relationships, and framework-specific design note
 | Area | Route / Module | Current Backing |
 | --- | --- | --- |
 | Document ingestion UI | `/upload` (`src/components/UploadIngestForm.tsx`) | Live (`POST /api/ingest`) |
-| Document ingestion API | `POST /api/ingest` (`src/app/api/ingest/route.ts`) | Live (Supabase `documents`/`chunks` + Vercel AI Gateway embeddings) |
+| Document ingestion API | `POST /api/ingest` (`src/app/api/ingest/route.ts`) | Live (Supabase `documents`/`chunks` + `@ai-sdk/google` embeddings) |
+| Structured review API | `POST /api/review` (`src/app/api/review/route.ts`) | Live (Supabase `reviews`/`audit_events` + `google(...)` structured output) |
+| Grounded document chat API | `POST /api/chat` (`src/app/api/chat/route.ts`) | Live (Supabase `match_chunks` + `google(...)` streaming) |
 | Vector retrieval helper | `src/lib/retrieval.ts` | Live (`public.match_chunks` RPC via `getSupabaseAdmin()`) |
+| Checker signoff action | `src/app/reviews/[id]/actions.ts` | Live (`submitCheckerDecision` Server Action -> `reviews.status` + `audit_events`) |
+| Split review workspace | `/reviews/[id]` (`src/app/reviews/[id]/page.tsx`) | Hybrid (Live Supabase UUIDs + Mock fallback via `src/lib/review-loader.ts`) |
 | Compliance review queue | `/` (`src/app/page.tsx`) | Mock (`MOCK_REVIEWS_QUEUE`, `getMockQueueStats()` in `src/lib/mock-data.ts`) |
-| Split review workspace | `/reviews/[id]` (`src/app/reviews/[id]/page.tsx`) | Mock (`MOCK_REVIEWS` in `src/lib/mock-data.ts`; unknown IDs render `not-found.tsx`) |
 
-Because `/reviews/[id]` currently resolves only the 6 pre-seeded mock IDs from `generateStaticParams()`, redirecting from `/upload` with a newly ingested Supabase UUID hits `notFound()` until `/reviews/[id]` and a review-generation endpoint are wired to Supabase.
+`/reviews/[id]` resolves live Supabase document or review UUIDs when configured (via `loadWorkspaceById()` in `src/lib/review-loader.ts`) and falls back to the 6 pre-seeded mock records for sandbox exploration. The `/` dashboard queue still renders `MOCK_REVIEWS_QUEUE`. The existing Supabase database schema (`vector(1536)`) is unchanged.
 
 ## Tech Stack
 
@@ -24,7 +27,7 @@ Exact installed versions (from `node_modules/*/package.json`):
 - **UI Runtime:** `react` `19.3.1`, `react-dom` `19.3.1`
 - **Styling:** `tailwindcss` `4.3.3`, `@tailwindcss/turbopack` `4.3.3`
 - **Icons:** `lucide-react` `1.96.0`
-- **AI SDK:** `ai` `7.1.22`, `@ai-sdk/react` `4.0.218`
+- **AI SDK:** `ai` `7.1.22`, `@ai-sdk/react` `4.0.218`, `@ai-sdk/google` `4.0.149`
 - **Validation:** `zod` `4.6.7`
 - **Database Client:** `@supabase/supabase-js` `2.121.0`
 - **Database:** PostgreSQL with `pgvector` and `pgcrypto` extensions
@@ -50,24 +53,32 @@ ai-compliance-reviewer/
     │   ├── layout.tsx             # Root layout (Geist / Geist Mono fonts & metadata)
     │   ├── page.tsx               # Compliance Review Queue dashboard (mock-backed)
     │   ├── api/
-    │   │   └── ingest/
-    │   │       └── route.ts       # POST /api/ingest (live Supabase + AI Gateway)
+    │   │   ├── chat/
+    │   │   │   └── route.ts       # POST /api/chat (grounded streaming chat via Gemini)
+    │   │   ├── ingest/
+    │   │   │   └── route.ts       # POST /api/ingest (chunking + Gemini embeddings -> Supabase)
+    │   │   └── review/
+    │   │       └── route.ts       # POST /api/review (idempotent Gemini compliance review)
     │   ├── reviews/
     │   │   └── [id]/
+    │   │       ├── actions.ts     # submitCheckerDecision Server Action -> reviews + audit_events
     │   │       ├── not-found.tsx  # Fallback UI for unknown review IDs
-    │   │       └── page.tsx       # Split review workspace (mock-backed)
+    │   │       └── page.tsx       # Split review workspace (<Suspense> live UUID + mock fallback)
     │   └── upload/
     │       └── page.tsx           # Document ingestion page
     ├── components/
-    │   ├── CitationDrawer.tsx     # Citation inspector panel bound to chunks & activeChunkId
-    │   ├── ReviewWorkspace.tsx    # Client split-pane controller for /reviews/[id]
+    │   ├── AuditTrailDrawer.tsx   # Immutable chronological audit_events slide-over drawer
+    │   ├── CitationDrawer.tsx     # Citation inspector (copy UUID, prev/next, related findings)
+    │   ├── DocumentChatPane.tsx   # @ai-sdk/react v4 useChat RAG pane w/ [CHUNK <uuid>] jump links
+    │   ├── ReviewWorkspace.tsx    # Left chunk pane + right Compliance Check / Ask Document tabs + Checker signoff
     │   ├── UploadIngestForm.tsx   # Client form for paste/drag-drop upload -> POST /api/ingest
     │   └── UploadReviewModal.tsx  # Earlier sandbox modal (unused after /upload replaced modal CTA)
     └── lib/
         ├── chunking.ts            # Pure paragraph/sentence chunker (~1000 chars, ~150 overlap)
         ├── db.ts                  # Typed Database interface, hasSupabaseConfig(), getSupabaseAdmin()
         ├── mock-data.ts           # 6 Zod-validated mock review records with verbatim excerpts
-        ├── retrieval.ts           # formatVectorLiteral() & matchChunks() RPC wrapper
+        ├── retrieval.ts           # formatVectorLiteral(), matchChunks(), retrieveTopChunks()
+        ├── review-loader.ts       # loadWorkspaceById() (live Supabase + mock fallback) & shared types
         └── schemas.ts             # Pure Zod v4 schemas & inferred TypeScript domain types
 ```
 
@@ -95,11 +106,11 @@ ai-compliance-reviewer/
 
 | Variable | Required | Default | Purpose |
 | --- | --- | --- | --- |
-| `NEXT_PUBLIC_SUPABASE_URL` | Yes (for live ingest/retrieval) | None | Absolute `http:` or `https:` Supabase project URL |
-| `SUPABASE_SERVICE_ROLE_KEY` | Yes (for live ingest/retrieval) | None | Server-only Supabase service role key; never expose to clients |
-| `AI_GATEWAY_API_KEY` | Yes (unless OIDC token is present) | None | Vercel AI Gateway API key used by `gateway.embeddingModel()` |
-| `VERCEL_OIDC_TOKEN` | No | None | Alternative gateway auth token (env var or `x-vercel-oidc-token` header) |
-| `EMBEDDING_MODEL` | No | `openai/text-embedding-3-small` | Override embedding model ID passed to Vercel AI Gateway |
+| `NEXT_PUBLIC_SUPABASE_URL` | Yes (for live DB routes) | None | Absolute `http:` or `https:` Supabase project URL |
+| `SUPABASE_SERVICE_ROLE_KEY` | Yes (for live DB routes) | None | Server-only Supabase service role key; never expose to clients |
+| `GOOGLE_GENERATIVE_AI_API_KEY` | Yes (for Gemini routes) | None | Google AI API key read by `@ai-sdk/google` (`x-goog-api-key`) |
+| `GEMINI_MODEL` | No | `gemini-3.8-flash` | Gemini model ID passed to `google(...)` for `POST /api/review` and `POST /api/chat` |
+| `GEMINI_EMBEDDING_MODEL` | No | `gemini-embedding-001` | Gemini embedding model ID used with `outputDimensionality: 1536` |
 
 4. Apply `supabase/migrations/001_init.sql` to your Supabase/PostgreSQL database via the Supabase SQL Editor or CLI:
 
@@ -118,11 +129,17 @@ ai-compliance-reviewer/
    npm run build
    ```
 
-Note: `npm run build` succeeds even when Supabase and AI Gateway environment variables are unset because `src/lib/db.ts` reads and validates env vars lazily inside `getSupabaseAdmin()` rather than at module import time.
+Note: `npm run build` succeeds even when Supabase and Google AI environment variables are unset because `src/lib/db.ts` reads and validates env vars lazily inside `getSupabaseAdmin()` rather than at module import time.
+
+## Google Gemini Integration (`@ai-sdk/google` `4.0.149`)
+
+- **Embeddings (`POST /api/ingest`, `src/lib/retrieval.ts`):** Uses `google.embeddingModel(modelId)` (or `google.embedding(modelId)`; note `google.textEmbedding(...)` is marked `@deprecated` in `@ai-sdk/google` `4.0.149`) with `providerOptions: { google: { outputDimensionality: 1536 } }` and default model `gemini-embedding-001`, keeping the `public.chunks.embedding vector(1536)` column and `match_chunks` RPC unchanged.
+- **Language models (`POST /api/review`, `POST /api/chat`):** Uses `google(modelId)` with default model `gemini-3.8-flash` (overridable via `GEMINI_MODEL`).
+- **Authentication:** `@ai-sdk/google` reads `GOOGLE_GENERATIVE_AI_API_KEY` automatically for the `x-goog-api-key` header.
 
 ## Database Schema
 
-Defined in `supabase/migrations/001_init.sql` and mirrored strictly in `src/lib/db.ts` (`Database.public`):
+Defined in `supabase/migrations/001_init.sql` and mirrored strictly in `src/lib/db.ts` (`Database.public`). Unchanged by the `@ai-sdk/google` migration.
 
 ### Tables
 
@@ -154,7 +171,7 @@ returns table (
 )
 ```
 
-Runs as `language sql stable security invoker set search_path = public, extensions`, filters `embedding is not null`, orders by cosine distance (`<=>`) ascending, and clamps `p_match_count` to `[0, 100]`. Called from TypeScript via `matchChunks()` in `src/lib/retrieval.ts`, which formats `1536`-dimensional vectors with `formatVectorLiteral()` and validates returned rows with Zod v4 `MatchedChunkSchema`.
+Runs as `language sql stable security invoker set search_path = public, extensions`, filters `embedding is not null`, orders by cosine distance (`<=>`) ascending, and clamps `p_match_count` to `[0, 100]`. Called from TypeScript via `matchChunks()` and `retrieveTopChunks()` in `src/lib/retrieval.ts`, which formats `1536`-dimensional vectors with `formatVectorLiteral()` and validates returned rows with Zod v4 `MatchedChunkSchema`.
 
 ## API Contract: `POST /api/ingest`
 
@@ -184,8 +201,8 @@ Validation rules (Zod v4 `IngestRequestSchema`):
 2. Verifies `hasSupabaseConfig()` (`503` if missing).
 3. Computes SHA-256 hex digest of trimmed `content` and queries `public.documents` by `content_sha256`. If a matching document already exists, returns `200` without calling the embedding model.
 4. Splits `content` via `chunkDocumentText()` (`maxChars: 1000`, `overlapChars: 150`).
-5. Verifies AI Gateway auth (`AI_GATEWAY_API_KEY`, `VERCEL_OIDC_TOKEN`, or `x-vercel-oidc-token` header; `503` if absent).
-6. Calls `embedMany({ model: gateway.embeddingModel(modelId), values, dimensions: 1536 })` using `EMBEDDING_MODEL` or `openai/text-embedding-3-small`, then validates/serializes vectors via `formatVectorLiteral()`.
+5. Verifies `GOOGLE_GENERATIVE_AI_API_KEY` is configured (`503` if absent).
+6. Calls `embedMany` with `google.embeddingModel(modelId)` (`GEMINI_EMBEDDING_MODEL` or `gemini-embedding-001`) and `providerOptions: { google: { outputDimensionality: 1536 } }`, then validates/serializes vectors via `formatVectorLiteral()`.
 7. Inserts the `documents` row (handling Postgres unique race `23505` by returning `200` with the existing `documentId`), then inserts all `chunks` rows. If chunk insertion fails, attempts rollback deletion of the parent `documents` row.
 
 ### Responses
@@ -198,7 +215,7 @@ Validation rules (Zod v4 `IngestRequestSchema`):
 | `413` | Payload exceeds `200 KB` limit | `{ "error": "Payload exceeds 200KB limit." }` |
 | `500` | Database read/insert/rollback failure | `{ "error": "Failed to store document chunks." }` |
 | `502` | Embedding provider error or unexpected vector count/dimension | `{ "error": "Embedding generation failed: ..." }` |
-| `503` | Missing Supabase config or AI Gateway auth | `{ "error": "Supabase server configuration is missing. Set NEXT_PUBLIC_SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY." }` |
+| `503` | Missing Supabase config or Google AI API key | `{ "error": "Supabase server configuration is missing. Set NEXT_PUBLIC_SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY." }` |
 
 ### Example `curl`
 
@@ -218,12 +235,14 @@ curl -X POST http://localhost:3000/api/ingest \
 | --- | --- | --- | --- |
 | `/` | Server Component | Mock | Compliance review queue dashboard with KPI strip and review table |
 | `/upload` | Server Component + client form | Live | Paste or drag-drop `.txt`/`.md` files (`<= 200 KB`), submits to `POST /api/ingest` |
-| `/reviews/[id]` | Dynamic Server Component (`generateStaticParams`) | Mock | Split document/chunk viewer, findings list, and `CitationDrawer` inspector |
-| `/api/ingest` | Route Handler (`POST`) | Live | Validates, deduplicates, chunks, embeds, and stores documents and chunks |
+| `/reviews/[id]` | Dynamic Server Component (`<Suspense>` + `generateStaticParams`) | Hybrid | Resolves live Supabase document/review UUIDs or mock review IDs via `loadWorkspaceById()`; left chunk viewer, right **Compliance Check** / **Ask Document** (`useChat`) tabs, Checker signoff bar, `CitationDrawer`, and `AuditTrailDrawer` |
+| `/api/ingest` | Route Handler (`POST`) | Live | Validates, deduplicates, chunks, embeds via Gemini, and stores documents and chunks |
+| `/api/review` | Route Handler (`POST`) | Live | Idempotent structured compliance review via `google(...)`, citation verification, and `audit_events` logging |
+| `/api/chat` | Route Handler (`POST`) | Live | Grounded streaming Q&A over retrieved chunks via `google(...)` and `toUIMessageStreamResponse()` |
 
 ## Security and Governance Notes
 
-- `SUPABASE_SERVICE_ROLE_KEY` is read strictly on the server inside `getSupabaseAdmin()`, which throws if invoked when `typeof window !== "undefined"`.
+- `SUPABASE_SERVICE_ROLE_KEY` and `GOOGLE_GENERATIVE_AI_API_KEY` are read strictly on the server; `getSupabaseAdmin()` throws if invoked when `typeof window !== "undefined"`.
 - Supabase client auth disables session persistence, token refresh, and URL detection (`persistSession: false`, `autoRefreshToken: false`, `detectSessionInUrl: false`).
 - Lazy environment validation prevents hardcoded fallback credentials and allows `next build` to run cleanly without secrets present.
 - Row Level Security is enabled on all 4 tables with zero default anonymous/authenticated policies.
@@ -236,8 +255,9 @@ curl -X POST http://localhost:3000/api/ingest \
 2. Configure environment variables in Vercel Project Settings:
    - `NEXT_PUBLIC_SUPABASE_URL`
    - `SUPABASE_SERVICE_ROLE_KEY` (sensitive / server-only)
-   - `AI_GATEWAY_API_KEY` (or enable Vercel OIDC, which supplies `VERCEL_OIDC_TOKEN` / `x-vercel-oidc-token`)
-   - `EMBEDDING_MODEL` (optional; defaults to `openai/text-embedding-3-small`)
-3. Apply `supabase/migrations/001_init.sql` to the target Supabase project before enabling traffic on `/upload` or `POST /api/ingest`.
+   - `GOOGLE_GENERATIVE_AI_API_KEY` (sensitive / server-only)
+   - `GEMINI_MODEL` (optional; defaults to `gemini-3.8-flash`)
+   - `GEMINI_EMBEDDING_MODEL` (optional; defaults to `gemini-embedding-001`)
+3. Apply `supabase/migrations/001_init.sql` to the target Supabase project before enabling traffic on `/upload` or `/api/*`.
 4. Note on `next.config.ts`: `cacheComponents: true` and `partialPrefetching: true` are enabled. Do **not** add `export const runtime = "nodejs"` to Route Handlers, as Next.js `16.5.3` rejects the `runtime` segment config when `cacheComponents` is enabled.
 5. Verify locally prior to deploying: `npx tsc --noEmit`, `npm run lint`, and `npm run build`.
